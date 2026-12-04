@@ -449,6 +449,59 @@
     );
   }
 
+  // The insights panel: what the board is saying, read off the data the
+  // program already computed — alert counts, the momentum split, the value
+  // split, the category leaders, both ends of the growth table, and the
+  // loudest alerts. Nothing here is typed in: every number comes from
+  // window.RADAR.insights, and the panel stays hidden when the data has
+  // no insights (an older data.js).
+  function insightsPanel() {
+    var ins = DATA.insights;
+    if (!ins) return null;
+    var tones = [['standout', ins.alert_counts.standout], ['watch', ins.alert_counts.watch], ['caution', ins.alert_counts.caution]];
+    var tierText = ins.tiers.map(function (t) { return t.tier + ' ' + t.n; }).join(' · ');
+    var bandText = ins.bands.map(function (b) { return b.band + ' ' + b.n + ' (' + fmtUsd(b.total_implied_usd) + ')'; }).join(' · ');
+    var leaders = ins.leaders.slice(0, 5).map(function (l) {
+      return el('li', { class: 'leader-line' },
+        el('b', { text: l.category + ': ' + l.name }),
+        el('span', { class: 'sub', text: ' #' + l.rank + ' · ' + fmtUsd(l.implied_value_usd) + (l.lead_pct === null ? '' : ' · +' + l.lead_pct + '% over its runner-up') })
+      );
+    });
+    var movers = function (list, label) {
+      return el('div', { class: 'insight-card' },
+        el('h3', { text: label }),
+        el('ul', { class: 'movers' }, list.map(function (m) {
+          return el('li', null, el('b', { text: m.name }), el('span', { class: 'num ' + (m.growth_pct >= 0 ? 'pos' : 'neg'), text: fmtPct(m.growth_pct) }));
+        }))
+      );
+    };
+    var alerts = ins.alerts.slice(0, 6).map(function (a) {
+      return el('li', { class: 'alert-item tone-' + a.tone },
+        el('b', { text: '#' + a.rank + ' ' + a.name + ' — ' + a.headline }),
+        el('span', { class: 'sub', text: a.detail })
+      );
+    });
+    return el('section', { class: 'panel insights', 'aria-label': 'Board insights' },
+      el('h2', { text: 'What the board is saying' }),
+      el('p', { class: 'sub', text: ins.alerts.length + ' alerts on ' + ins.board_size + ' rows, worth ' + fmtUsd(ins.total_implied_usd) + ' together. The alerts are a reading of the board, not a second ranking.' }),
+      el('div', { class: 'insight-grid' },
+        el('div', { class: 'insight-card' },
+          el('h3', { text: 'Alerts by tone' }),
+          el('p', { class: 'num', text: tones.map(function (t) { return t[0] + ' ' + t[1]; }).join(' · ') }),
+          el('p', { class: 'sub', text: 'Momentum: ' + tierText }),
+          el('p', { class: 'sub', text: 'Value bands: ' + bandText })
+        ),
+        el('div', { class: 'insight-card' },
+          el('h3', { text: 'Category leaders' }),
+          el('ul', { class: 'leaders' }, leaders)
+        ),
+        movers(ins.fastest_growth, 'Fastest growth, 7d'),
+        movers(ins.deepest_outflow, 'Deepest outflow, 7d')
+      ),
+      ins.alerts.length > 0 ? el('ul', { class: 'alerts' }, alerts) : el('p', { class: 'sub', text: 'No row raised an alert on this snapshot.' })
+    );
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
@@ -456,6 +509,7 @@
     shell.appendChild(lede());
     shell.appendChild(spotlight());
     shell.appendChild(summaryStrip());
+    shell.appendChild(insightsPanel());
     shell.appendChild(controls());
     if (state.tab === 'pre-token') {
       shell.appendChild(boardTable());

@@ -159,3 +159,18 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
 .spot-value { display: flex; justify-content: space-between; align-items: baseline; margin-top: 10px; border-top: 1px solid var(--line, #e2e2e2); padding-top: 8px; }
 .spot-value b { font-size: 20px; }
 @media (max-width: 760px) { .spotlight { grid-template-columns: 1fr; } }
+
+/* Insights: what the board is saying — alerts, splits, leaders, movers. */
+.insights h2 { margin: 0 0 4px; font-size: 19px; }
+.insight-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 12px 0; }
+.insight-card { border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 12px 16px; background: var(--surface); }
+.insight-card h3 { margin: 0 0 6px; font-size: 14px; }
+.insight-card p { margin: 4px 0; }
+.leaders, .movers, .alerts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.leader-line, .movers li { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.alerts { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+.alert-item { border-left: 3px solid var(--border); padding-left: 10px; display: grid; gap: 2px; }
+.alert-item.tone-standout { border-left-color: #2563eb; }
+.alert-item.tone-watch { border-left-color: #b45309; }
+.alert-item.tone-caution { border-left-color: var(--negative); }
+@media (max-width: 760px) { .insight-grid { grid-template-columns: 1fr; } }
