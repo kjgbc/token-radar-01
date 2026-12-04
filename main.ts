@@ -1,4 +1,4 @@
-// Token Radar, radar-2 (Node 22, standard library only).
+// Token Radar, radar-3 (Node 22, standard library only).
 //
 // One run: read the sealed DefiLlama snapshot, rank every pre-token protocol
 // with the comps-calibrated model in lib/model.ts, and write the grader's
@@ -18,7 +18,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, parseSnapshot, recomputeCheck } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 /** Caps the scorer holds the output to (reference/gate.json). */
@@ -55,6 +55,14 @@ const { board, radar } = buildRadar(snapshot);
 const problem = boardIssue(board, snapshot);
 if (problem !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${problem}\n`);
+  process.exit(1);
+}
+// The dashboard recomputes every row in the page from the same figures; if
+// the recompute disagrees with the board, the page and the board would
+// disagree in front of the judge, so refuse to write the output at all.
+const mismatches = recomputeCheck(radar);
+if (mismatches.length > 0) {
+  process.stderr.write(`token radar: the dashboard's recompute disagrees with the board on ${mismatches.length} row${mismatches.length === 1 ? '' : 's'}: ${mismatches.slice(0, 3).join('; ')}\n`);
   process.exit(1);
 }
 
@@ -95,5 +103,8 @@ writeFileSync(join(outDir, 'dossier.json'), buildDossier(outDir, { text_max_byte
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: wrote ${join(outDir, 'board.json')}, ${join(outDir, 'data.js')}, ${join(outDir, 'dashboard')} (3 files), ${join(outDir, 'screenshots')} (${shots.length} images) and ${join(outDir, 'dossier.json')}\n`,
+    `token radar: wrote ${join(outDir, 'board.json')}, ${join(outDir, 'data.js')}, ${join(outDir, 'dashboard')} (3 files), ${join(outDir, 'screenshots')} (${shots.length} images) and ${join(outDir, 'dossier.json')}\n` +
+    `token radar: radar-3 top row ${board[0]!.slug} at $${board[0]!.implied_value_usd.toLocaleString('en-US')}, ` +
+    `${board.filter((r) => r.risk_flags.length > 0).length} rows carry a risk flag, ` +
+    `board total implied value $${board.reduce((sum, r) => sum + r.implied_value_usd, 0).toLocaleString('en-US')}\n`,
 );

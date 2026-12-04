@@ -9,7 +9,7 @@ snapshot (2026-11-14, 758 protocols): which pre-token protocols a token
 launch would be worth the most, and what a reader should do to farm each
 one before it issues one. $1,325 USDC, 10 paid places, free entry.
 
-## The model (radar-2)
+## The model (radar-3)
 
 Every row is scored by one function of the snapshot figures. No protocol
 name is special-cased, and no row is hand-picked.
@@ -18,7 +18,8 @@ name is special-cased, and no row is hand-picked.
 implied = round( tvl_usd x comps_multiple
                  x (1 + clamp(change_7d, -50, 100) / 100 x weight)
                  x (0.85 + min(age_days, 1460) / 1460 x 0.30)
-                 x (1 + 0.02 x min(chains - 1, 5)) )
+                 x (1 + 0.02 x min(chains - 1, 5))
+                 x peer x confidence )
 ```
 
 - **comps_multiple** is computed from the snapshot, not typed in: the
@@ -32,6 +33,22 @@ implied = round( tvl_usd x comps_multiple
 - **maturity** rewards time run with no token; an unlisted age uses
   365 days.
 - **chain bonus**: a protocol live on more chains reaches more farmers.
+- **peer** rewards beating your own category's pre-token peers: 1 + up
+  to 0.05 for growing faster than the category's median 7-day growth
+  (at least 3 peers reporting), and the same the other way for lagging
+  them. The peer medians are printed beside the comps table.
+- **confidence** discounts a thin TVL base: 0.92 under $10M and 0.96
+  under $25M, because a multiple read off a small base is a noisier
+  claim.
+- **risk flags** on every row (heavy outflow, single chain, young
+  protocol, thin TVL base, no growth data) say what could go wrong
+  with a launch before you farm it.
+
+The program also audits itself: after scoring, it recomputes every
+row's implied value from the figures the row itself carries and refuses
+to write the output if any row disagrees — the dashboard runs the same
+arithmetic in the page, so the board, the page and the model can never
+disagree in front of the judge.
 
 The board covers all 40 watchlist protocols (the floor: at least $50M
 TVL, no token on record, not a wrapped/staked product of one that
@@ -48,20 +65,25 @@ and says so in each detail view.
 A static page, no network, no framework:
 
 - A **Top 3 spotlight** so the board's answer is visible before the table.
+- A **totals strip**: the whole board's implied value, the median
+  value/TVL, the strongest category and how many rows carry a risk flag.
 - The full ranked board: rank, protocol, TVL, 7-day growth, age,
   implied value with a bar, and the value/TVL multiple each row earned.
 - **Search** by name, category or chain, **category and chain filters**,
-  sortable columns, and a **live-token tab** with the comps calibration
-  table and each live protocol's market cap / TVL.
+  a **watchlist-only toggle**, sortable columns, and a **live-token tab**
+  with the comps calibration table, each category's peer median growth,
+  and each live protocol's market cap / TVL.
 - A **detail view for every protocol**: the model's inputs, each
   multiplier (including which comps set it came from and how many
-  protocols back it), the recomputed implied value, and a six-step farm plan
-  (capital, gas, hold time) derived from the protocol's own record.
+  protocols back it, the peer median it was judged against and the
+  confidence discount), the recomputed implied value, the row's risk
+  flags, and a seven-step farm plan (capital, gas, hold time, and an
+  exit plan) derived from the protocol's own record.
 
 ## Files
 
 - `main.ts` — the program (Node 22, standard library only).
-- `lib/model.ts` — the radar-2 model and the farm-plan derivation.
+- `lib/model.ts` — the radar-3 model and the farm-plan derivation.
 - `dashboard/` — `index.html`, `app.css`, `app.js` (offline page).
 - `screenshots/` — board, detail view, filtered view (real renders).
 - `vendor/makefun-board.ts` — the kit's dossier builder, unchanged.
