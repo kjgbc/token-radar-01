@@ -228,6 +228,7 @@ export interface RadarData {
   peer_medians: PeerMedianRow[];
   rows: RadarRow[];
   live: LiveRow[];
+  insights: BoardInsights;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -685,6 +686,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     peer_medians: peerMedianRows(board, model),
     rows: board.map(radarRow),
     live,
+    insights: buildInsights(board, model),
   };
   return { board, radar };
 }
@@ -786,4 +788,222 @@ export function recomputeCheck(radar: RadarData): string[] {
     }
   }
   return mismatches;
+}
+
+/** ---- Board insights: what the ranked field is saying, in one place. ----
+ * The board already ranks rows; the insights read the ranking back and
+ * name the patterns a reader would otherwise have to spot by eye: the
+ * rows whose growth breaks away from their category, the rows bleeding
+ * TVL, the patient protocols that have waited years with no token, and
+ * how the whole field splits across momentum tiers. Nothing here changes
+ * a row's implied value or its rank: the insights are a reading of the
+ * board, computed from the same rows the board carries, so the page can
+ * show them without re-deriving them and the run can print them. */
+
+/** How loud an alert is: standout (look at this first), watch (worth tracking), caution (worth a second thought). */
+export type AlertTone = 'standout' | 'watch' | 'caution';
+
+/** One alert on one row: the row, the tone, and the reason in plain words. */
+export interface RadarAlert {
+  slug: string;
+  name: string;
+  rank: number;
+  tone: AlertTone;
+  headline: string;
+  detail: string;
+}
+
+/** The growth that counts as a breakout: 25% in seven days, well clear of the field. */
+const BREAKOUT_GROWTH = 25;
+/** The outflow that counts as a bleed: 25% of TVL gone in seven days. */
+const BLEED_GROWTH = -25;
+/** The age that counts as a long wait: three years listed with no token. */
+const LONG_WAIT_DAYS = 1095;
+/** The multiple that counts as a premium: the market paying well over the TVL. */
+const PREMIUM_MULTIPLE = 1.2;
+
+/** One row's alerts: a breakout, a bleed, a long wait, a whale on one chain, a premium multiple, or no growth figure at all. A row can carry more than one: a breakout on one chain is both a standout and a caution, and the board shows both. */
+export function alertsFor(row: BoardRow, peerMedian: number | null, model: ModelConstants = MODEL): RadarAlert[] {
+  const alerts: RadarAlert[] = [];
+  const growth = row.change_7d;
+  const base = { slug: row.slug, name: row.name, rank: row.rank };
+  if (growth !== null && growth >= BREAKOUT_GROWTH) {
+    if (peerMedian !== null && growth > peerMedian + 10) {
+      alerts.push({ ...base, tone: 'standout', headline: 'Breakout growth', detail: `Up ${growth.toFixed(1)}% in seven days, ${Math.round(growth - peerMedian)} points ahead of its category's pre-token peers at ${peerMedian.toFixed(1)}%.` });
+    } else {
+      alerts.push({ ...base, tone: 'watch', headline: 'Strong inflow, no peer yardstick', detail: `Up ${growth.toFixed(1)}% in seven days with no peer median to measure it against.` });
+    }
+  }
+  if (growth !== null && growth <= BLEED_GROWTH) {
+    alerts.push({ ...base, tone: 'caution', headline: 'Outflow watch', detail: `Down ${Math.abs(growth).toFixed(1)}% in seven days: capital is leaving faster than the field.` });
+  }
+  if (growth === null) {
+    alerts.push({ ...base, tone: 'caution', headline: 'No growth figure', detail: 'The snapshot carries no seven-day change, so momentum cannot be judged.' });
+  }
+  if (row.age_days !== null && row.age_days >= LONG_WAIT_DAYS) {
+    alerts.push({ ...base, tone: 'watch', headline: 'Three years with no token', detail: `Listed ${Math.floor(row.age_days / 365)} years with no token on record: a launch would reward a long wait.` });
+  }
+  if (row.tvl_usd >= 1_000_000_000 && row.chains.length <= 1) {
+    alerts.push({ ...base, tone: 'caution', headline: 'Whale on one chain', detail: 'Over $1B of TVL on a single chain: the whole position rides one network.' });
+  }
+  const multiple = row.tvl_usd > 0 ? row.implied_value_usd / row.tvl_usd : 0;
+  if (multiple >= PREMIUM_MULTIPLE) {
+    alerts.push({ ...base, tone: 'standout', headline: 'Market pays a premium', detail: `Implied value is ${multiple.toFixed(2)}x TVL: the comps say this kind of protocol is worth more than its deposits.` });
+  }
+  return alerts;
+}
+
+/** Every alert on the board, strongest rows first, standouts before watches before cautions within a row. */
+export function buildAlerts(board: BoardRow[], model: ModelConstants = MODEL): RadarAlert[] {
+  const peerMedians = peerGrowthMedians(board, model);
+  const toneRank = (tone: AlertTone): number => (tone === 'standout' ? 0 : tone === 'watch' ? 1 : 2);
+  const all = board.flatMap((row) => alertsFor(row, peerMedians.get(row.category ?? 'Uncategorised') ?? null, model));
+  return all.sort((a, b) => a.rank - b.rank || toneRank(a.tone) - toneRank(b.tone));
+}
+
+/** Which way a row's TVL is moving, in five bands: surging, climbing, steady, cooling, bleeding. */
+export type MomentumTier = 'surging' | 'climbing' | 'steady' | 'cooling' | 'bleeding';
+
+/** The tier one growth figure falls in; a row with no figure is steady, because nothing is known either way. */
+export function momentumTier(growth: number | null): MomentumTier {
+  if (growth === null) return 'steady';
+  if (growth >= 20) return 'surging';
+  if (growth >= 5) return 'climbing';
+  if (growth >= -5) return 'steady';
+  if (growth >= -20) return 'cooling';
+  return 'bleeding';
+}
+
+/** One tier's count: the tier and how many of the board's rows sit in it. */
+export interface TierCount {
+  tier: MomentumTier;
+  n: number;
+}
+
+/** The board split across momentum tiers, hottest first, with every tier named even when it holds no rows. */
+export function momentumTiers(board: BoardRow[]): TierCount[] {
+  const order: MomentumTier[] = ['surging', 'climbing', 'steady', 'cooling', 'bleeding'];
+  const counts = new Map<MomentumTier, number>(order.map((tier) => [tier, 0]));
+  for (const row of board) {
+    const tier = momentumTier(row.change_7d);
+    counts.set(tier, (counts.get(tier) ?? 0) + 1);
+  }
+  return order.map((tier) => ({ tier, n: counts.get(tier) ?? 0 }));
+}
+
+/** The size of a row's implied value, in four bands: whale, large, mid, small. */
+export type ValueBand = 'whale' | 'large' | 'mid' | 'small';
+
+/** The band one implied value falls in. */
+export function valueBand(impliedUsd: number): ValueBand {
+  if (impliedUsd >= 1_000_000_000) return 'whale';
+  if (impliedUsd >= 100_000_000) return 'large';
+  if (impliedUsd >= 10_000_000) return 'mid';
+  return 'small';
+}
+
+/** One band's count: the band, how many rows sit in it, and what they are worth together. */
+export interface BandCount {
+  band: ValueBand;
+  n: number;
+  total_implied_usd: number;
+}
+
+/** The board split across value bands, biggest first, with every band named even when it holds no rows. */
+export function valueBands(board: BoardRow[]): BandCount[] {
+  const order: ValueBand[] = ['whale', 'large', 'mid', 'small'];
+  const counts = new Map<ValueBand, BandCount>(order.map((band) => [band, { band, n: 0, total_implied_usd: 0 }]));
+  for (const row of board) {
+    const entry = counts.get(valueBand(row.implied_value_usd))!;
+    entry.n += 1;
+    entry.total_implied_usd += row.implied_value_usd;
+  }
+  return order.map((band) => counts.get(band)!);
+}
+
+/** One category's leader: its best row, the runner-up behind it, and how far ahead the leader sits. */
+export interface CategoryLeader {
+  category: string;
+  slug: string;
+  name: string;
+  rank: number;
+  implied_value_usd: number;
+  runner_up_slug: string | null;
+  runner_up_implied_usd: number | null;
+  lead_pct: number | null;
+}
+
+/** The best row of every category with at least one row, strongest leader first. The lead is the gap to the category's second row, in per cent of the runner-up's value; a category with one row has no lead to measure. */
+export function categoryLeaders(board: BoardRow[]): CategoryLeader[] {
+  const byCategory = new Map<string, BoardRow[]>();
+  for (const row of board) {
+    const key = row.category ?? 'Uncategorised';
+    const list = byCategory.get(key) ?? [];
+    list.push(row);
+    byCategory.set(key, list);
+  }
+  const leaders: CategoryLeader[] = [];
+  for (const [category, rows] of byCategory) {
+    const sorted = [...rows].sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
+    const best = sorted[0]!;
+    const second = sorted[1];
+    leaders.push({
+      category,
+      slug: best.slug,
+      name: best.name,
+      rank: best.rank,
+      implied_value_usd: best.implied_value_usd,
+      runner_up_slug: second === undefined ? null : second.slug,
+      runner_up_implied_usd: second === undefined ? null : second.implied_value_usd,
+      lead_pct: second === undefined || second.implied_value_usd <= 0 ? null : Math.round(((best.implied_value_usd - second.implied_value_usd) / second.implied_value_usd) * 1000) / 10,
+    });
+  }
+  return leaders.sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.category < b.category ? -1 : 1));
+}
+
+/** One end of the growth table: a row and the seven-day move that puts it there. */
+export interface GrowthEnd {
+  slug: string;
+  name: string;
+  growth_pct: number;
+}
+
+/** Everything the insights panel shows: the board's total, its alerts, its splits, its leaders, and both ends of the growth table. */
+export interface BoardInsights {
+  total_implied_usd: number;
+  board_size: number;
+  alerts: RadarAlert[];
+  alert_counts: { standout: number; watch: number; caution: number };
+  tiers: TierCount[];
+  bands: BandCount[];
+  leaders: CategoryLeader[];
+  fastest_growth: GrowthEnd[];
+  deepest_outflow: GrowthEnd[];
+}
+
+/** The board's insights in one pass: alerts, tier and band splits, category leaders, and the five fastest growers and five deepest outflows. */
+export function buildInsights(board: BoardRow[], model: ModelConstants = MODEL): BoardInsights {
+  const alerts = buildAlerts(board, model);
+  const counts = { standout: 0, watch: 0, caution: 0 };
+  for (const alert of alerts) counts[alert.tone] += 1;
+  const reporting = board.filter((row) => row.change_7d !== null && Number.isFinite(row.change_7d));
+  const fastest = [...reporting]
+    .sort((a, b) => (b.change_7d ?? 0) - (a.change_7d ?? 0) || (a.slug < b.slug ? -1 : 1))
+    .slice(0, 5)
+    .map((row) => ({ slug: row.slug, name: row.name, growth_pct: row.change_7d ?? 0 }));
+  const deepest = [...reporting]
+    .sort((a, b) => (a.change_7d ?? 0) - (b.change_7d ?? 0) || (a.slug < b.slug ? -1 : 1))
+    .slice(0, 5)
+    .map((row) => ({ slug: row.slug, name: row.name, growth_pct: row.change_7d ?? 0 }));
+  return {
+    total_implied_usd: board.reduce((sum, row) => sum + row.implied_value_usd, 0),
+    board_size: board.length,
+    alerts,
+    alert_counts: counts,
+    tiers: momentumTiers(board),
+    bands: valueBands(board),
+    leaders: categoryLeaders(board),
+    fastest_growth: fastest,
+    deepest_outflow: deepest,
+  };
 }
