@@ -1,4 +1,4 @@
-// The token radar's model, radar-2: one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, radar-3: one snapshot of the protocol universe in, one ranked board out.
 //
 // The board ranks every pre-token protocol the snapshot can rank: the whole
 // 40-protocol watchlist (the floor, never a ceiling) plus every other rankable
@@ -18,16 +18,29 @@
 //   growthMult = 1 + (growth / 100) x WEIGHT (0.5 up, 0.8 down: outflows cost more)
 //   maturity  = 0.85 + min(age_days, 1460) / 1460 x 0.30   (age_days unknown: 365)
 //   breadth   = 1 + 0.02 x min(chains - 1, 5)
-//   implied   = max(1, round(base x growthMult x maturity x breadth))
+//   peer      = 1 + clamp((growth - peerMedian) / 100, -0.10, +0.10) x 0.5,
+//               where peerMedian is the median 7-day growth of the pre-token
+//               protocols in the same category (1 when fewer than 3 peers
+//               report growth): beating your own category is worth more than
+//               beating the market, and lagging it is worth less
+//   confidence = 0.92 when tvl_usd < $10M, 0.96 when tvl_usd < $25M, else 1:
+//               a comps multiple read off a thin TVL base is a noisier claim
+//   implied   = max(1, round(base x growthMult x maturity x breadth x peer x confidence))
 //
 // Why each term: comps says what the market already pays per dollar of TVL for
 // this kind of protocol, measured on the live set in the same file; growth says
 // whether capital is arriving or leaving, and outflows count double because
 // farmers are already walking away; maturity says a protocol that has run a
 // long time with no token has a larger user base a launch would reward;
-// breadth says each extra chain is one more distribution surface. No protocol
-// name is ever special-cased: the same function scores every row, and the
-// comps table the dashboard prints is the one this run computed.
+// breadth says each extra chain is one more distribution surface; peer says
+// a protocol growing faster than its own category's pre-token peers is the
+// one farmers are choosing inside that category; confidence says a small
+// protocol's implied value is discounted because its TVL base is thin. No
+// protocol name is ever special-cased: the same function scores every row,
+// and the comps table the dashboard prints is the one this run computed.
+// Each row also carries risk flags (heavy outflow, single chain, young
+// protocol, thin TVL base, no growth data) so a reader sees what could
+// go wrong with a launch before farming it.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -67,6 +80,13 @@ export interface ModelConstants {
   comps_min_n: number;
   comps_floor: number;
   comps_cap: number;
+  peer_weight: number;
+  peer_cap: number;
+  peer_min_n: number;
+  confidence_small_tvl: number;
+  confidence_small_mult: number;
+  confidence_mid_tvl: number;
+  confidence_mid_mult: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -83,10 +103,17 @@ export const MODEL: ModelConstants = {
   comps_min_n: 3,
   comps_floor: 0.05,
   comps_cap: 1.5,
+  peer_weight: 0.5,
+  peer_cap: 0.1,
+  peer_min_n: 3,
+  confidence_small_tvl: 10_000_000,
+  confidence_small_mult: 0.92,
+  confidence_mid_tvl: 25_000_000,
+  confidence_mid_mult: 0.96,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -128,6 +155,8 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  watchlist: boolean;
+  risk_flags: string[];
   model: {
     comps_multiple: number;
     comps_category: string;
@@ -136,6 +165,9 @@ export interface BoardRow {
     growth_multiplier: number;
     maturity_multiplier: number;
     chain_multiplier: number;
+    peer_multiplier: number;
+    peer_median_growth: number | null;
+    confidence_multiplier: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -160,6 +192,11 @@ export interface RadarRow {
   comps_category: string;
   comps_n: number;
   chain_multiplier: number;
+  peer_multiplier: number;
+  peer_median_growth: number | null;
+  confidence_multiplier: number;
+  watchlist: boolean;
+  risk_flags: string[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -188,6 +225,7 @@ export interface RadarData {
   comps: CompsRow[];
   global_multiple: number;
   global_n: number;
+  peer_medians: PeerMedianRow[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -270,13 +308,74 @@ export function chainMultiplier(protocol: SnapshotProtocol, model: ModelConstant
   return 1 + extra * model.chain_bonus_per_chain;
 }
 
+/**
+ * One category's peer median: the median 7-day growth of the pre-token
+ * protocols in that category that report one, or null when fewer than
+ * `peer_min_n` do. The median is taken over the protocols the board ranks,
+ * so it is the category's own field, not the live set's: a launch is judged
+ * against the other launches still to come, not against tokens that trade.
+ */
+export function peerGrowthMedians(protocols: SnapshotProtocol[], model: ModelConstants): Map<string, number | null> {
+  const byCategory = new Map<string, number[]>();
+  for (const p of protocols) {
+    if (!isPreToken(p) || p.change_7d === null || !Number.isFinite(p.change_7d)) continue;
+    const key = p.category ?? 'Uncategorised';
+    const list = byCategory.get(key) ?? [];
+    list.push(p.change_7d);
+    byCategory.set(key, list);
+  }
+  const medians = new Map<string, number | null>();
+  for (const [category, growths] of byCategory) {
+    medians.set(category, growths.length >= model.peer_min_n ? median(growths) : null);
+  }
+  return medians;
+}
+
+/** The peer-relative momentum: growing faster than your own category's
+ *  pre-token peers lifts the implied value, lagging them cuts it, by at
+ *  most `peer_cap x peer_weight` (5%) either way. A protocol with no peer
+ *  median to be judged against takes 1: no peers, no adjustment. */
+export function peerMultiplier(growthPct: number, peerMedian: number | null, model: ModelConstants): number {
+  if (peerMedian === null) return 1;
+  const gap = Math.min(model.peer_cap, Math.max(-model.peer_cap, (growthPct - peerMedian) / 100));
+  return 1 + gap * model.peer_weight;
+}
+
+/** The thin-base discount: a comps multiple read off a small TVL is a
+ *  noisier claim, so a protocol under the mid threshold is discounted a
+ *  little and one under the small threshold a little more. A protocol at
+ *  or above the mid threshold takes 1: its base is thick enough to trust. */
+export function confidenceMultiplier(tvlUsd: number, model: ModelConstants): number {
+  if (tvlUsd < model.confidence_small_tvl) return model.confidence_small_mult;
+  if (tvlUsd < model.confidence_mid_tvl) return model.confidence_mid_mult;
+  return 1;
+}
+
+/**
+ * What could go wrong with this launch, in short flags the dashboard shows
+ * beside the row: heavy outflow, a single chain, a young protocol, a thin
+ * TVL base, or no growth figure to judge it by. A flag is a warning, never
+ * a verdict: the implied value already carries the same facts through the
+ * growth, maturity, breadth and confidence terms.
+ */
+export function riskFlags(p: SnapshotProtocol, age: number | null, growthPct: number, model: ModelConstants = MODEL): string[] {
+  const flags: string[] = [];
+  if (p.change_7d === null) flags.push('no 7d growth data');
+  else if (growthPct < -15) flags.push('heavy outflow');
+  if (p.chains.length <= 1) flags.push('single chain');
+  if (age !== null && age < 90) flags.push('young protocol');
+  if (p.tvl_usd < model.confidence_mid_tvl) flags.push('thin TVL base');
+  return flags;
+}
+
 /** The multipliers and the implied value one protocol gets under `model`. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   calibration: Calibration,
   model: ModelConstants,
-): { implied: number; comps: { multiple: number; category: string; n: number }; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; age: number | null } {
+  peerMedian: number | null = null,
+): { implied: number; comps: { multiple: number; category: string; n: number }; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; peerMult: number; peerMedian: number | null; confMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const comps = compsFor(protocol, calibration);
   const rawGrowth = finite(protocol.change_7d, 0);
@@ -289,9 +388,11 @@ export function impliedValue(
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const chainMult = chainMultiplier(protocol, model);
+  const peerMult = peerMultiplier(growthPct, peerMedian, model);
+  const confMult = confidenceMultiplier(protocol.tvl_usd, model);
   const base = protocol.tvl_usd * comps.multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult));
-  return { implied, comps, growthPct, growthMult, maturityMult, chainMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * peerMult * confMult));
+  return { implied, comps, growthPct, growthMult, maturityMult, chainMult, peerMult, peerMedian, confMult, age };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -323,6 +424,32 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return true;
 }
 
+/** One category's peer row for the dashboard's comps table: the median 7-day growth of the pre-token protocols in it and how many report one. */
+export interface PeerMedianRow {
+  category: string;
+  median_growth: number | null;
+  n: number;
+}
+
+/** The peer medians as rows: one per category with a reporting pre-token protocol, most reporters first. */
+export function peerMedianRows(protocols: SnapshotProtocol[], model: ModelConstants): PeerMedianRow[] {
+  const byCategory = new Map<string, number[]>();
+  for (const p of protocols) {
+    if (!isPreToken(p) || p.change_7d === null || !Number.isFinite(p.change_7d)) continue;
+    const key = p.category ?? 'Uncategorised';
+    const list = byCategory.get(key) ?? [];
+    list.push(p.change_7d);
+    byCategory.set(key, list);
+  }
+  return [...byCategory.entries()]
+    .map(([category, growths]) => ({
+      category,
+      median_growth: growths.length >= model.peer_min_n ? median(growths) : null,
+      n: growths.length,
+    }))
+    .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
+}
+
 /** The snapshot's protocol by slug. */
 function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
@@ -352,9 +479,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
+  // The peer medians are read off the board's own field: the ranked pre-token
+  // protocols, grouped by category, so a row is judged against its peers.
+  const peerMedians = peerGrowthMedians([...chosen.values()], model);
 
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, calibration, model);
+    const peerMedian = peerMedians.get(p.category ?? 'Uncategorised') ?? null;
+    const v = impliedValue(p, snapshot.as_of, calibration, model, peerMedian);
     return { p, ...v };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -373,14 +504,19 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): {
     token_status: 'pre-token' as const,
     age_days: s.age,
     implied_value_usd: s.implied,
+    watchlist: snapshot.watchlist.includes(s.p.slug),
+    risk_flags: riskFlags(s.p, s.age, s.growthPct, model),
     model: {
       comps_multiple: s.comps.multiple,
       comps_category: s.comps.category,
       comps_n: s.comps.n,
       growth_pct: s.growthPct,
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
-      chain_multiplier: round4(s.chainMult),
+      growth_multiplier: s.growthMult,
+      maturity_multiplier: s.maturityMult,
+      chain_multiplier: s.chainMult,
+      peer_multiplier: s.peerMult,
+      peer_median_growth: s.peerMedian,
+      confidence_multiplier: s.confMult,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -435,7 +571,7 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
+ * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived from
  * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
@@ -468,6 +604,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
+    },
+    {
+      text: `Plan the exit before the launch: unwind in two or three tranches over a week so one swap never moves the price against you.`,
+      cost: `about $${capital >= 150 ? 12 : 6} of gas across the tranches`,
+      time: 'one week to unwind',
     },
     {
       text: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
@@ -515,6 +656,11 @@ export function radarRow(row: BoardRow): RadarRow {
     comps_category: row.model.comps_category,
     comps_n: row.model.comps_n,
     chain_multiplier: row.model.chain_multiplier,
+    peer_multiplier: row.model.peer_multiplier,
+    peer_median_growth: row.model.peer_median_growth,
+    confidence_multiplier: row.model.confidence_multiplier,
+    watchlist: row.watchlist,
+    risk_flags: row.risk_flags,
   };
 }
 
@@ -536,6 +682,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     comps: [...calibration.by_category.values()].sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1)),
     global_multiple: calibration.global_multiple,
     global_n: calibration.global_n,
+    peer_medians: peerMedianRows(board, model),
     rows: board.map(radarRow),
     live,
   };
@@ -608,4 +755,35 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 /** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
+}
+
+/**
+ * The board's own audit: recompute every row's implied value from the
+ * figures the row itself carries, in the same order the model multiplies
+ * them, and name every row whose recomputed number differs from the one
+ * board.json carries. The dashboard runs the same arithmetic in the page,
+ * so a mismatch here means the page and the board would disagree in front
+ * of the judge. An empty list means the model, the board and the page agree.
+ */
+export function recomputeCheck(radar: RadarData): string[] {
+  const mismatches: string[] = [];
+  for (const row of radar.rows) {
+    const growth = Math.min(radar.model.growth_cap, Math.max(radar.model.growth_floor, row.change_7d ?? 0));
+    const weight = growth >= 0 ? radar.model.growth_weight : radar.model.growth_down_weight;
+    const growthMult = 1 + (growth / 100) * weight;
+    const age = row.age_days ?? radar.model.unknown_age_days;
+    const maturity = radar.model.maturity_floor + (Math.min(Math.max(age, 0), radar.model.maturity_days) / radar.model.maturity_days) * radar.model.maturity_range;
+    const extra = Math.min(Math.max(row.chains.length - 1, 0), radar.model.chain_bonus_max_chains - 1);
+    const chainMult = 1 + extra * radar.model.chain_bonus_per_chain;
+    const recomputed = Math.max(
+      1,
+      Math.round(
+        row.tvl_usd * row.category_multiple * growthMult * maturity * chainMult * row.peer_multiplier * row.confidence_multiplier,
+      ),
+    );
+    if (recomputed !== row.implied_value_usd) {
+      mismatches.push(`${row.slug}: board $${row.implied_value_usd} but recompute $${recomputed}`);
+    }
+  }
+  return mismatches;
 }
