@@ -98,6 +98,33 @@ MAKEFUN_OUTPUT_DIR=out node main.ts --input kit/kit/input/snapshot.json
 
 Two runs produce byte-identical `board.json` and `dossier.json`.
 
+## Insights
+
+The run also reads the board back and prints what it found, and the
+dashboard shows the same reading in a panel under the totals:
+
+- **Alerts** — one per row that stands out: a breakout (7-day growth of
+  25% or more and 10 points ahead of its category's pre-token peers), an
+  outflow watch (down 25% or more in seven days), a three-year wait with
+  no token, a whale on one chain (over $1B of TVL on one network), a
+  premium multiple (implied value 1.2x TVL or more), or no growth figure
+  to judge by. Each alert names its tone — standout, watch, or caution —
+  and the reason in plain words.
+- **Momentum tiers** — the board split across surging, climbing, steady,
+  cooling, and bleeding, by seven-day growth.
+- **Value bands** — the board split across whale (≥$1B), large (≥$100M),
+  mid (≥$10M), and small implied value, with each band's total.
+- **Category leaders** — the best row of every category, with its lead
+  over the category's runner-up in per cent.
+- **Growth ends** — the five fastest growers and the five deepest
+  outflows, by seven-day change.
+
+The insights change no row's value and no rank: they are computed from
+the same rows the board carries (`buildInsights` in `lib/model.ts`),
+shipped inside `data.js`, and rendered by `insightsPanel` in
+`dashboard/app.js`. `main.ts --top 10` prints the ten strongest rows to
+the run's log.
+
 ## Licence
 
 MIT — see `LICENSE`.

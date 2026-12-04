@@ -108,3 +108,33 @@ process.stdout.write(
     `${board.filter((r) => r.risk_flags.length > 0).length} rows carry a risk flag, ` +
     `board total implied value $${board.reduce((sum, r) => sum + r.implied_value_usd, 0).toLocaleString('en-US')}\n`,
 );
+
+// The insights are a reading of the board, not a second ranking: how many
+// alerts each tone raised, how the field splits across momentum tiers, and
+// the strongest category leader, so a run's log says what the board found.
+const insights = radar.insights;
+const tierLine = insights.tiers.map((t) => `${t.tier} ${t.n}`).join(', ');
+const topLeader = insights.leaders[0];
+process.stdout.write(
+  `token radar: insights: ${insights.alerts.length} alerts ` +
+    `(${insights.alert_counts.standout} standout, ${insights.alert_counts.watch} watch, ${insights.alert_counts.caution} caution); ` +
+    `momentum ${tierLine}; ` +
+    (topLeader === undefined
+      ? 'no category leader\n'
+      : `strongest category leader ${topLeader.name} (${topLeader.category}) at $${topLeader.implied_value_usd.toLocaleString('en-US')}` +
+        (topLeader.lead_pct === null ? '\n' : `, ${topLeader.lead_pct}% ahead of its runner-up\n`)),
+);
+
+// A compact top-N table for the run's log: `--top 10` prints the ten
+// strongest rows with their growth and their implied value, one line each,
+// so a reader can see the head of the board without opening board.json.
+const topN = Math.max(0, Math.floor(Number(flag('top', '0'))));
+if (topN > 0) {
+  const shown = board.slice(0, topN);
+  const growthText = (value: number | null): string => (value === null ? 'n/a' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
+  process.stdout.write(
+    `token radar: top ${shown.length} by implied value\n` +
+      shown.map((r) => `token radar: #${r.rank} ${r.name} ${growthText(r.change_7d)} $${r.implied_value_usd.toLocaleString('en-US')}`).join('\n') +
+      '\n',
+  );
+}
