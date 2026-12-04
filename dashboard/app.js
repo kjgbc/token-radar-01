@@ -28,15 +28,16 @@
   }
   // The model in one function: the page recomputes a row from the snapshot figures and checks the
   // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
-  // radar-2: category multiple, asymmetric growth (down moves cost more), chain-diversity bonus.
-  var CAT_MULT = { 'chain': 0.5, 'rwa': 0.42, 'ai agents': 0.4, 'decentralized ai': 0.4, 'launchpad': 0.38, 'privacy': 0.38, 'lending': 0.36, 'derivatives': 0.36, 'cdp': 0.36, 'onchain capital allocator': 0.36, 'risk curators': 0.34, 'payments': 0.34, 'prediction market': 0.34, 'synthetics': 0.34, 'options': 0.34, 'interest rate derivatives': 0.34, 'uncollateralized lending': 0.34, 'collateral management': 0.34, 'collateral markets': 0.34, 'cdp manager': 0.34, 'dexs': 0.32, 'yield': 0.32, 'yield aggregator': 0.32, 'leveraged farming': 0.32, 'options vault': 0.32, 'basis trading': 0.3, 'indexes': 0.3, 'farm': 0.3, 'liquidity manager': 0.3, 'insurance': 0.3, 'stablecoin issuer': 0.3, 'token locker': 0.3, 'otc marketplace': 0.3, 'nft marketplace': 0.3, 'reserve currency': 0.3, 'cedefi': 0.3, 'dor': 0.3, 'crypto card issuer': 0.3, 'liquid staking': 0.28, 'restaking': 0.28, 'liquid restaking': 0.28, 'staking pool': 0.28, 'algo-stables': 0.28, 'dual-token stablecoin': 0.28, 'restaked btc': 0.26, 'stablecoin wrapper': 0.26, 'anchor btc': 0.28, 'decentralized btc': 0.3 };
+  // radar-2: the comps multiple is carried on the row itself (a median the program computed from the
+  // snapshot's live-token protocols), never a table typed into this page; growth is asymmetric (down
+  // moves cost more), and the chain-diversity bonus is per extra chain.
   function impliedOf(row, model) {
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
     var weight = growth >= 0 ? model.growth_weight : model.growth_down_weight;
     var growthMult = 1 + (growth / 100) * weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    var catMult = CAT_MULT[(row.category || '').toLowerCase()] || model.base_multiple;
+    var catMult = row.category_multiple;
     var extra = Math.min(Math.max((row.chains || []).length - 1, 0), model.chain_bonus_max_chains - 1);
     var chainMult = 1 + extra * model.chain_bonus_per_chain;
     return Math.max(1, Math.round(row.tvl_usd * catMult * growthMult * maturity * chainMult));
@@ -285,6 +286,7 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }),
+        el('td', { class: 'num', text: r.multiple === null || r.multiple === undefined ? 'n/a' : r.multiple.toFixed(2) + 'x' }),
         el('td', null, el('span', { class: 'status', text: 'already trades' }))
       ));
     });
@@ -292,7 +294,7 @@
       el('div', { class: 'table-wrap' },
         el('table', null,
           el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking.' }),
-          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Token' }))),
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Mcap / TVL' }), el('th', { scope: 'col', text: 'Token' }))),
           tbody
         )
       )
@@ -305,10 +307,35 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x category_multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x weight) x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + 0.02 x min(chains - 1, 4)) )'
+        'implied = round( tvl_usd x comps_multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x weight) x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + 0.02 x min(chains - 1, 4)) )'
       ),
-      el('p', { class: 'sub', text: 'category_multiple runs 0.22 for bridges to 0.50 for chains (0.25 default); weight is ' + m.growth_weight + ' on growth and ' + m.growth_down_weight + ' on outflows, because TVL leaving is the stronger signal. The Value / TVL column shows the multiple each row actually earned.' }),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' })
+      el('p', { class: 'sub', text: 'comps_multiple is not typed in: it is the median market cap / TVL of the live-token protocols in the same category, computed from this snapshot (at least ' + m.comps_min_n + ' of them; anything else takes the global median of ' + DATA.global_multiple + ' over ' + DATA.global_n + ' live protocols). Weight is ' + m.growth_weight + ' on growth and ' + m.growth_down_weight + ' on outflows, because TVL leaving is the stronger signal. The Value / TVL column shows the multiple each row actually earned.' }),
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol the snapshot can rank, below the watchlist floor or off it, and the live-token protocols are set aside with their market caps shown.' })
+    );
+  }
+
+  function compsTable() {
+    var tbody = el('tbody');
+    DATA.comps.forEach(function (c) {
+      tbody.appendChild(el('tr', null,
+        el('td', null, el('b', { text: c.category })),
+        el('td', { class: 'num', text: String(c.n) }),
+        el('td', { class: 'num', text: c.median_multiple.toFixed(2) + 'x' })
+      ));
+    });
+    tbody.appendChild(el('tr', null,
+      el('td', null, el('b', { text: 'Global median (fallback)' })),
+      el('td', { class: 'num', text: String(DATA.global_n) }),
+      el('td', { class: 'num', text: DATA.global_multiple.toFixed(2) + 'x' })
+    ));
+    return el('div', { class: 'panel' },
+      el('div', { class: 'table-wrap' },
+        el('table', null,
+          el('caption', { class: 'sub', text: 'The calibration: for each category, the median market cap / TVL of the live-token protocols in it. A category with too few live protocols takes the global median instead.' }),
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Live protocols' }), el('th', { scope: 'col', text: 'Median multiple' }))),
+          tbody
+        )
+      )
     );
   }
 
@@ -338,7 +365,7 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
-        el('div', null, el('span', { text: 'Category multiple' }), el('b', { class: 'num', text: String(row.category_multiple) })),
+        el('div', null, el('span', { text: 'Comps multiple' }), el('b', { class: 'num', text: String(row.category_multiple) + '  (' + row.comps_category + ', n=' + row.comps_n + ')' })),
         el('div', null, el('span', { text: 'Chain multiplier' }), el('b', { class: 'num', text: String(row.chain_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
@@ -382,8 +409,13 @@
     shell.appendChild(lede());
     shell.appendChild(spotlight());
     shell.appendChild(controls());
-    shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
-    if (state.tab === 'pre-token') shell.appendChild(modelPanel());
+    if (state.tab === 'pre-token') {
+      shell.appendChild(boardTable());
+      shell.appendChild(modelPanel());
+    } else {
+      shell.appendChild(compsTable());
+      shell.appendChild(liveTable());
+    }
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
     if (!dialog.isConnected) app.appendChild(dialog);
