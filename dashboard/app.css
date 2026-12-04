@@ -138,6 +138,18 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 8%
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
 
+/* Stats strip: the board's totals in four numbers, computed from the data. */
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
+.stat { border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 12px 16px; background: var(--surface); display: grid; gap: 2px; }
+.stat span { color: var(--muted); font-size: 12px; }
+.stat b { font-size: 17px; font-weight: 600; }
+@media (max-width: 900px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+
+/* Risk flags: small chips under a protocol's name and in its detail view. */
+.flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.flag { display: inline-block; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--negative) 7%, var(--surface)); color: var(--negative); font-size: 11px; line-height: 1.6; white-space: nowrap; }
+.detail .flags { margin-top: var(--step-2); }
+
 /* Spotlight: the top three rows, so the board's answer is visible before the table. */
 .spotlight { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
 .spot { border: 1px solid var(--line, #e2e2e2); border-radius: 10px; padding: 14px 16px; cursor: pointer; background: var(--card, #fff); }
